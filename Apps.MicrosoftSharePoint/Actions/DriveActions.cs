@@ -1,5 +1,6 @@
 ﻿using RestSharp;
 using System.Net.Mime;
+using System.Text;
 using Apps.MicrosoftSharePoint.Api;
 using Apps.MicrosoftSharePoint.Dtos;
 using Apps.MicrosoftSharePoint.Helper;
@@ -54,6 +55,68 @@ public class DriveActions : BaseInvocable
         DriveEntity defaultDrive = await DriveHelper.GetDefaultDrive(_authenticationCredentialsProviders, _client);
         ProcessFileMetadataIds(fileMetadata, location, defaultDrive);   
         return fileMetadata;
+    }
+
+    [Action("Get file metadata from sharing URL", Description = "Retrieve the metadata for a file using a sharing URL. " +
+                                                                "Works for any site the connected user has access to.")]
+    public async Task<SharingUrlFileResponse> GetFileMetadataFromSharingUrl([ActionParameter] SharingUrlRequest input)
+    {
+        if (string.IsNullOrWhiteSpace(input?.SharingUrl))
+            throw new PluginMisconfigurationException("Sharing URL cannot be empty. Please provide a valid sharing URL.");
+
+        var sharingUrl = input.SharingUrl.Trim();
+        if (!Uri.TryCreate(sharingUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            throw new PluginMisconfigurationException(
+                "The sharing URL is not a valid absolute URL. Please check the value and try again.");
+
+        // https://learn.microsoft.com/graph/api/shares-get: "u!" + base64url(url)
+        var encodedUrl = "u!" + Convert.ToBase64String(Encoding.UTF8.GetBytes(sharingUrl))
+            .TrimEnd('=').Replace('/', '_').Replace('+', '-');
+
+        // Sharing URLs can point to any site, so the tenant-wide v1.0 client is used instead of the site-scoped one.
+        var client = new SharePointClient();
+        var request = new SharePointRequest($"/shares/{encodedUrl}/driveItem", Method.Get,
+            _authenticationCredentialsProviders);
+
+        FileMetadataDto item;
+        try
+        {
+            item = await client.ExecuteWithHandling<FileMetadataDto>(request);
+        }
+        catch (PluginApplicationException ex) when (ex.Message.Contains("accessDenied", StringComparison.OrdinalIgnoreCase)
+                                                   || ex.Message.Contains("itemNotFound", StringComparison.OrdinalIgnoreCase)
+                                                   || ex.Message.Contains("invalidRequest", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new PluginMisconfigurationException(
+                "Could not resolve the sharing URL. Make sure the link is valid, has not expired, " +
+                $"and that the connected user has access to the file. Details: {ex.Message}");
+        }
+
+        if (item == null || string.IsNullOrEmpty(item.FileId))
+            throw new PluginApplicationException("The sharing URL did not return any item.");
+
+        if (item.MimeType == null)
+            throw new PluginMisconfigurationException(
+                "The sharing URL does not point to a file (it may point to a folder). Please provide a link to a file.");
+
+        var driveId = item.ParentReference?.DriveId;
+        if (string.IsNullOrEmpty(driveId))
+            throw new PluginApplicationException("Could not determine the drive of the shared file.");
+
+        DriveEntity defaultDrive = await DriveHelper.GetDefaultDrive(_authenticationCredentialsProviders, _client);
+
+        return new SharingUrlFileResponse
+        {
+            FileId = ItemIdParser.Format(driveId, item.FileId, defaultDrive.Id),
+            FileName = item.Name,
+            ParentFolderId = string.IsNullOrEmpty(item.ParentReference?.Id)
+                ? null
+                : ItemIdParser.Format(driveId, item.ParentReference.Id, defaultDrive.Id),
+            ParentFolderPath = item.ParentReference?.Path,
+            DriveId = driveId,
+            WebUrl = item.WebUrl
+        };
     }
 
     [Action("List changed files", Description = "List all files that have been created or modified during past hours. " +

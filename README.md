@@ -43,6 +43,7 @@ Note: if you have just created a site, you should wait a couple of minutes befor
 - **Search files** retrieves metadata for files contained in a folder.
 - **Download file**.
 - **Get file metadata** retrieves the metadata for a file from site documents.
+- **Get file metadata from sharing URL** resolves a sharing URL to a file (on any site the connected user can access) and returns its file ID, name, parent folder ID and path, drive ID and web URL.
 - **List changed files** returns a list of all files that have been created or modified during past hours. If number of hours is not specified, files changed during past 24 hours are listed.
 - **Upload file** uploads file to the specified folder.
 - **Delete file**.
