@@ -34,6 +34,24 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
         Description = "This webhook is triggered when files are updated or created.")]
     public async Task<WebhookResponse<ListFilesResponse>> OnFilesUpdatedOrCreated(
         WebhookRequest request,
+        [WebhookParameter] FolderIdentifier folder,
+        [WebhookParameter] ContentTypeInput contentType,
+        [WebhookParameter] SubfolderRequest subfolderInput)
+    {
+        try
+        {
+            return await HandleFilesUpdatedOrCreated(request, folder, contentType, subfolderInput);
+        }
+        catch (Exception ex)
+        {
+            InvocationContext.Logger?.LogError(
+                $"[SharePoint webhook] OnFilesUpdatedOrCreated failed: {ex.GetType().Name}: {ex.Message}", []);
+            throw;
+        }
+    }
+
+    private async Task<WebhookResponse<ListFilesResponse>> HandleFilesUpdatedOrCreated(
+        WebhookRequest request,
         [WebhookParameter] FolderIdentifier folder, 
         [WebhookParameter] ContentTypeInput contentType,
         [WebhookParameter] SubfolderRequest subfolderInput)
@@ -81,6 +99,23 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
     [Webhook("On folders updated or created", typeof(DriveWebhookHandler),
         Description = "This webhook is triggered when folders are updated or created.")]
     public async Task<WebhookResponse<ListFoldersResponse>> OnFoldersUpdatedOrCreated(
+        WebhookRequest request,
+        [WebhookParameter] FolderIdentifier folder,
+        [WebhookParameter] SubfolderRequest subfolderInput)
+    {
+        try
+        {
+            return await HandleFoldersUpdatedOrCreated(request, folder, subfolderInput);
+        }
+        catch (Exception ex)
+        {
+            InvocationContext.Logger?.LogError(
+                $"[SharePoint webhook] OnFoldersUpdatedOrCreated failed: {ex.GetType().Name}: {ex.Message}", []);
+            throw;
+        }
+    }
+
+    private async Task<WebhookResponse<ListFoldersResponse>> HandleFoldersUpdatedOrCreated(
         WebhookRequest request,
         [WebhookParameter] FolderIdentifier folder,
         [WebhookParameter] SubfolderRequest subfolderInput)

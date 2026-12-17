@@ -31,6 +31,22 @@ public abstract class BaseWebhookHandler : BaseInvocable, IWebhookEventHandler, 
     public async Task SubscribeAsync(IEnumerable<AuthenticationCredentialsProvider> authenticationCredentialsProviders,
         Dictionary<string, string> values)
     {
+        try
+        {
+            await SubscribeCoreAsync(authenticationCredentialsProviders, values);
+        }
+        catch (Exception ex)
+        {
+            InvocationContext.Logger?.LogError(
+                $"[SharePoint webhook] Subscribe failed: {ex.GetType().Name}: {ex.Message}. " +
+                $"notificationUrl={BridgeWebhooksUrl}, resource={Resource}", []);
+            throw;
+        }
+    }
+
+    private async Task SubscribeCoreAsync(IEnumerable<AuthenticationCredentialsProvider> authenticationCredentialsProviders,
+        Dictionary<string, string> values)
+    {
         var sharePointClient = new SharePointClient();
         var targetSubscription = await GetTargetSubscription(authenticationCredentialsProviders, sharePointClient);
         var bridgeService = new BridgeService(InvocationContext.UriInfo.BridgeServiceUrl.ToString().TrimEnd('/'));
@@ -141,7 +157,9 @@ public abstract class BaseWebhookHandler : BaseInvocable, IWebhookEventHandler, 
         var subscriptionsRequest = new SharePointRequest("/subscriptions", Method.Get,
             authenticationCredentialsProviders);
         var response = await sharePointClient.ExecuteWithHandling(subscriptionsRequest);
-        var subscriptions = response.Content.DeserializeObject<SubscriptionWrapper>().Value;
+        var subscriptions = response.Content.DeserializeObject<SubscriptionWrapper>().Value.ToList();
+        InvocationContext.Logger?.LogInformation(
+            $"[SharePoint webhook] Graph returned {subscriptions.Count} subscription(s) for the current connection.", []);
         var targetSubscription = subscriptions.FirstOrDefault(s => s.Resource == Resource 
                                                                    && s.ChangeType == _subscriptionEvent
                                                                    && s.NotificationUrl == BridgeWebhooksUrl);
