@@ -12,6 +12,7 @@ using Apps.MicrosoftSharePoint.Webhooks.Inputs;
 using Apps.MicrosoftSharePoint.Webhooks.Payload;
 using Blackbird.Applications.Sdk.Common;
 using Blackbird.Applications.Sdk.Common.Authentication;
+using Blackbird.Applications.Sdk.Common.Exceptions;
 using Blackbird.Applications.Sdk.Common.Invocation;
 using Blackbird.Applications.Sdk.Common.Webhooks;
 using Blackbird.Applications.SDK.Blueprints;
@@ -69,7 +70,7 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
                 file.ParentReference.Id = ItemIdParser.Format(currentDriveId, file.ParentReference.Id, defaultDrive!.Id);
         }
 
-        await StoreDeltaToken(payload.DeltaToken, changedFiles.NewDeltaToken, location);
+        await StoreDeltaToken(payload.DeltaToken, changedFiles.NewDeltaToken, location, payload.Subscription?.Id);
         return new WebhookResponse<ListFilesResponse>
         {
             HttpResponseMessage = new HttpResponseMessage(HttpStatusCode.OK),
@@ -114,7 +115,7 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
                 changedfolder.ParentReference.Id = ItemIdParser.Format(currentDriveId, changedfolder.ParentReference.Id, defaultDrive!.Id);
         }
 
-        await StoreDeltaToken(payload.DeltaToken, changedFolders.NewDeltaToken, location);
+        await StoreDeltaToken(payload.DeltaToken, changedFolders.NewDeltaToken, location, payload.Subscription?.Id);
         return new WebhookResponse<ListFoldersResponse>
         {
             HttpResponseMessage = new HttpResponseMessage(HttpStatusCode.OK),
@@ -200,7 +201,8 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
     private static EventPayload DeserializePayload(WebhookRequest request)
         => request.Body.ToString().DeserializeObject<EventPayload>();
 
-    private async Task StoreDeltaToken(string oldDeltaToken, string newDeltaToken, ItemLocationDto location)
+    private async Task StoreDeltaToken(string oldDeltaToken, string newDeltaToken, ItemLocationDto location,
+        string? payloadSubscriptionId)
     {
         string bridgeWebhooksUrl = InvocationContext.UriInfo.BridgeServiceUrl.ToString().TrimEnd('/') + $"/webhooks/{ApplicationConstants.AppName}";
 
@@ -212,21 +214,59 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
         else
             resource = $"/sites/{siteId}/drives/{location.DriveId}/root";
 
-        var sharePointClient = new SharePointClient();
-        var subscriptionsRequest = new SharePointRequest("/subscriptions", Method.Get, creds);
-        var response = await sharePointClient.ExecuteWithHandling(subscriptionsRequest);
-        var subscriptions = response.Content.DeserializeObject<SubscriptionWrapper>().Value;
+        string subscriptionId;
+        if (!string.IsNullOrEmpty(payloadSubscriptionId))
+        {
+            // The bridge sends the id of the subscription that triggered this event. Using it directly avoids
+            // listing /subscriptions, which only returns subscriptions created by the current app and user.
+            subscriptionId = payloadSubscriptionId;
+            InvocationContext.Logger?.LogInformation(
+                $"[SharePoint webhook] StoreDeltaToken: using subscription id from payload '{subscriptionId}'. " +
+                $"Expected notificationUrl: {bridgeWebhooksUrl}, resource: {resource}", []);
+        }
+        else
+        {
+            var sharePointClient = new SharePointClient();
+            var subscriptionsRequest = new SharePointRequest("/subscriptions", Method.Get, creds);
+            var response = await sharePointClient.ExecuteWithHandling(subscriptionsRequest);
+            var subscriptions = response.Content.DeserializeObject<SubscriptionWrapper>().Value.ToList();
 
-        var targetSubscription = subscriptions.Single(s => s.Resource == resource
-                                                          && s.NotificationUrl == bridgeWebhooksUrl);
+            var targetSubscription = subscriptions.FirstOrDefault(s =>
+                string.Equals(s.Resource, resource, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(s.NotificationUrl, bridgeWebhooksUrl, StringComparison.OrdinalIgnoreCase));
+
+            if (targetSubscription == null)
+            {
+                var found = string.Join("; ", subscriptions.Select(s =>
+                    $"id={s.Id}, resource={s.Resource}, notificationUrl={s.NotificationUrl}"));
+                var message =
+                    $"[SharePoint webhook] StoreDeltaToken: subscription not found. " +
+                    $"Expected notificationUrl: {bridgeWebhooksUrl}, resource: {resource}. " +
+                    $"Graph returned {subscriptions.Count} subscription(s) for the current connection: [{found}]. " +
+                    "The payload contained no subscription id.";
+                InvocationContext.Logger?.LogError(message, []);
+                throw new PluginApplicationException(
+                    "Could not find the SharePoint subscription for this event. " +
+                    "Try to reconnect the SharePoint connection and republish the bird.");
+            }
+
+            subscriptionId = targetSubscription.Id;
+            InvocationContext.Logger?.LogInformation(
+                $"[SharePoint webhook] StoreDeltaToken: found subscription '{subscriptionId}' by resource. " +
+                $"notificationUrl: {bridgeWebhooksUrl}, resource: {resource}", []);
+        }
 
         var bridgeService = new BridgeService(InvocationContext.UriInfo.BridgeServiceUrl.ToString().TrimEnd('/'));
 
         lock (LockObject)
         {
-            var storedDeltaToken = bridgeService.RetrieveValue(targetSubscription.Id).Result.Trim('"');
+            var storedDeltaToken = bridgeService.RetrieveValue(subscriptionId).Result.Trim('"');
             if (storedDeltaToken == oldDeltaToken)
-                bridgeService.StoreValue(targetSubscription.Id, newDeltaToken).Wait();
+                bridgeService.StoreValue(subscriptionId, newDeltaToken).Wait();
+            else
+                InvocationContext.Logger?.LogWarning(
+                    $"[SharePoint webhook] StoreDeltaToken: stored delta token for subscription '{subscriptionId}' " +
+                    "differs from the one in the event, new token was not stored.", []);
         }
     }
 }
