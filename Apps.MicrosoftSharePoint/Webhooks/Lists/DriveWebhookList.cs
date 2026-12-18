@@ -40,6 +40,10 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
     {
         try
         {
+            InvocationContext.Logger?.LogInformation(
+                $"[SharePoint webhook] OnFilesUpdatedOrCreated started. FolderId: {folder.FolderId ?? "null"}, " +
+                $"ContentType: {contentType.ContentType ?? "any"}", []);
+
             return await HandleFilesUpdatedOrCreated(request, folder, contentType, subfolderInput);
         }
         catch (Exception ex)
@@ -64,6 +68,10 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
 
         var allowedParentIds = await GetAllowedParentIds(location, defaultDrive);
 
+        InvocationContext.Logger?.LogInformation(
+            $"[SharePoint webhook] OnFilesUpdatedOrCreated payload: subscriptionId={payload.Subscription?.Id ?? "null"}, " +
+            $"resource={payload.Subscription?.Resource ?? "null"}, hasDeltaToken={!string.IsNullOrEmpty(payload.DeltaToken)}", []);
+
         var changedFiles = await GetChangedItems<FileMetadataDto>(payload.DeltaToken, location);
 
         var files = changedFiles.Items
@@ -72,6 +80,10 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
             .Where(item => subfolderInput.IncludeSubfolders == true ||
                           (item.ParentReference?.Id != null && allowedParentIds.Contains(item.ParentReference.Id)))
             .ToList();
+
+        InvocationContext.Logger?.LogInformation(
+            $"[SharePoint webhook] OnFilesUpdatedOrCreated: delta returned {changedFiles.Items.Count} item(s), " +
+            $"{files.Count} matched the filters.", []);
 
         if (files.Count == 0)
             return new WebhookResponse<ListFilesResponse>
@@ -105,6 +117,9 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
     {
         try
         {
+            InvocationContext.Logger?.LogInformation(
+                $"[SharePoint webhook] OnFoldersUpdatedOrCreated started. FolderId: {folder.FolderId ?? "null"}", []);
+
             return await HandleFoldersUpdatedOrCreated(request, folder, subfolderInput);
         }
         catch (Exception ex)
@@ -128,12 +143,20 @@ public class DriveWebhookList(InvocationContext invocationContext) : BaseInvocab
 
         var allowedParentIds = await GetAllowedParentIds(location, defaultDrive);
 
+        InvocationContext.Logger?.LogInformation(
+            $"[SharePoint webhook] OnFoldersUpdatedOrCreated payload: subscriptionId={payload.Subscription?.Id ?? "null"}, " +
+            $"resource={payload.Subscription?.Resource ?? "null"}, hasDeltaToken={!string.IsNullOrEmpty(payload.DeltaToken)}", []);
+
         var changedFolders = await GetChangedItems<FolderMetadataDto>(payload.DeltaToken, location);
 
         var folders = changedFolders.Items
             .Where(item => item.ChildCount != null && item.ParentReference?.Id != null)
             .Where(item => subfolderInput.IncludeSubfolders == true || allowedParentIds.Contains(item.ParentReference!.Id!))
             .ToList();
+
+        InvocationContext.Logger?.LogInformation(
+            $"[SharePoint webhook] OnFoldersUpdatedOrCreated: delta returned {changedFolders.Items.Count} item(s), " +
+            $"{folders.Count} matched the filters.", []);
 
         if (folders.Count == 0)
             return new WebhookResponse<ListFoldersResponse>
